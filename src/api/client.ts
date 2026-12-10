@@ -29,7 +29,16 @@ export class APIClient {
 
     // Response interceptor for error handling
     this.client.interceptors.response.use(
-      (response) => response,
+      (response) => {
+        // Mailcow may return HTTP 200 for failed operations. Never treat its
+        // structured error messages as a successful API result.
+        const messages = Array.isArray(response.data) ? response.data : [response.data];
+        if (messages.some((item: unknown) => item !== null && typeof item === 'object' &&
+          'type' in item && 'msg' in item && ['danger', 'error'].includes(String(item.type).toLowerCase()))) {
+          throw new Error('Mailcow rejected the API operation');
+        }
+        return response;
+      },
       (error) => {
         if (error.response) {
           // Server responded with error status

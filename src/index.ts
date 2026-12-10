@@ -55,7 +55,8 @@ class MailcowMCPServer {
       {
         name: 'mailcow-mcp',
         version: '0.1.0',
-      }
+      },
+      { capabilities: { tools: {} } }
     );
 
     // Initialize logger
@@ -405,13 +406,15 @@ class MailcowMCPServer {
     await this.registerQueueTools();
     
     // Register sync job tools
-    await this.registerSyncJobTools();
+    // Mailcow 2026-11 changes the sync job API; upstream uses the old schema.
+      void this.registerSyncJobTools;
     
     // Register log tools
     await this.registerLogTools();
     
     // Register email tools
-    await this.registerEmailTools();
+    // Upstream email tools simulate delivery; do not expose them.
+    void this.registerEmailTools;
     
     // TODO: Register alias tools when implemented
     // await this.registerAliasTools();

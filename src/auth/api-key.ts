@@ -29,18 +29,18 @@ export class APIKeyManager {
 
   async testAPIKeyWithMailcow(key: string): Promise<{ success: boolean; accessLevel?: AccessLevel; error?: string } > {
     // TODO: Implement actual Mailcow API test
-    console.log('Testing API key:', key);
+    void key;
     return { success: true, accessLevel: 'read-write' };
   }
 
   async rotateAPIKey(oldKey: string, newKey: string): Promise<boolean> {
     // TODO: Implement key rotation logic (update env/secure storage)
-    console.log('Rotating API key:', oldKey, 'to', newKey);
+    void oldKey; void newKey;
     return true;
   }
 
   async storeAPIKeySecurely(key: string): Promise<void> {
     // TODO: Implement secure storage (e.g., encrypted file, vault)
-    console.log('Storing API key securely:', key);
+    void key;
   }
 } 

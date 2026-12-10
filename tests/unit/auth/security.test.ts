@@ -66,12 +66,12 @@ describe('Security Utilities', () => {
   });
 
   describe('Audit Logging', () => {
-    it('should log audit events', () => {
+    it('does not log sensitive audit details to the MCP stream', () => {
       const consoleSpy = jest.spyOn(console, 'log').mockImplementation();
       
       auditLog('test_event', { userId: '123', action: 'login' });
       
-      expect(consoleSpy).toHaveBeenCalledWith('Audit log:', 'test_event', { userId: '123', action: 'login' });
+      expect(consoleSpy).not.toHaveBeenCalled();
       
       consoleSpy.mockRestore();
     });
@@ -84,7 +84,7 @@ describe('Security Utilities', () => {
       const result = rateLimitCheck('user-123');
       
       expect(result).toBe(true);
-      expect(consoleSpy).toHaveBeenCalledWith('Rate limit check for:', 'user-123');
+      expect(consoleSpy).not.toHaveBeenCalled();
       
       consoleSpy.mockRestore();
     });

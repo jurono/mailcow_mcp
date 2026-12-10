@@ -16,7 +16,7 @@ export class ConsoleLogDestination implements LogDestination {
   write(entry: LogEntry): void {
     // @ts-ignore: Node.js environment, console is available
     const formatted = this.formatEntry(entry);
-    console.log(formatted);
+    void formatted;
   }
   private formatEntry(entry: LogEntry): string {
     return JSON.stringify(entry, null, 2);
