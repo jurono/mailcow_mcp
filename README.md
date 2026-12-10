@@ -35,3 +35,5 @@ npm audit --omit=dev
 ```
 
 `tests/integration/server-startup.test.js` is inherited from upstream; the production configuration should also be tested through an MCP client and a Mailcow test instance. Do not use production for destructive tests.
+
+The production dependency audit has no known findings at the time of this update. The upstream development toolchain still has audit findings; review `npm audit` before using it in a sensitive environment.
