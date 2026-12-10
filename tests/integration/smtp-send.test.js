@@ -15,17 +15,17 @@ const { SMTPServer } = require('smtp-server');
   const messages = [];
   const smtp = new SMTPServer({
     key: fs.readFileSync(key), cert: fs.readFileSync(cert),
-    onAuth(auth, _session, callback) { return auth.username === 'sender@example.test' && auth.password === 'test-pass' ? callback(null, { user: auth.username }) : callback(new Error('Invalid credentials')); },
+    onAuth(auth, _session, callback) { return ['sender@example.test', 'devops@example.test'].includes(auth.username) && auth.password === 'test-pass' ? callback(null, { user: auth.username }) : callback(new Error('Invalid credentials')); },
     onData(stream, _session, callback) { let message = ''; stream.on('data', chunk => { message += chunk; }); stream.on('end', () => { messages.push(message); callback(null, 'accepted'); }); },
   });
   await new Promise(resolve => smtp.listen(0, resolve));
-  const api = http.createServer((_req, res) => { res.setHeader('content-type', 'application/json'); res.end('[]'); });
+  const api = http.createServer((_req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify([{ username: 'sender@example.test', active: 1 }, { username: 'devops@example.test', active: 1 }, { username: 'disabled@example.test', active: 0 }])); });
   await new Promise(resolve => api.listen(0, '127.0.0.1', resolve));
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
   const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
   const transport = new StdioClientTransport({
     command: process.execPath, args: [path.join(__dirname, '../../dist/src/index.js')], stderr: 'pipe',
-    env: { ...process.env, NODE_EXTRA_CA_CERTS: cert, SMTP_HOST: 'localhost', SMTP_PORT: String(smtp.server.address().port), SMTP_USER: 'sender@example.test', SMTP_PASS: 'test-pass', MAILCOW_API_URL: `http://127.0.0.1:${api.address().port}`, MAILCOW_API_KEY: 'synthetic-mailcow-api-key-for-testing-123456' },
+    env: { ...process.env, NODE_EXTRA_CA_CERTS: cert, SMTP_HOST: 'localhost', SMTP_PORT: String(smtp.server.address().port), SMTP_USER: 'sender@example.test', SMTP_PASS: 'test-pass', MAILCOW_SHARED_PASSWORD_ENABLED: 'true', MAILCOW_API_URL: `http://127.0.0.1:${api.address().port}`, MAILCOW_API_KEY: 'synthetic-mailcow-api-key-for-testing-123456' },
   });
   const client = new Client({ name: 'smtp-integration', version: '1' });
   try {
@@ -40,9 +40,13 @@ const { SMTPServer } = require('smtp-server');
     }
     assert.equal(messages.length, 2, 'identical requests must not be cached');
     assert(messages[0].includes('Local test message'));
+    const devops = await client.callTool({ name: 'send_email', arguments: { ...input, account: 'devops@example.test' } });
+    assert(!devops.isError, JSON.stringify(devops));
+    assert.equal(JSON.parse(devops.content[0].text).account, 'devops@example.test');
+    assert.equal(messages.length, 3);
     const rejected = await client.callTool({ name: 'send_email', arguments: { ...input, from: 'someone@example.test' } });
     assert(rejected.isError);
-    assert.equal(messages.length, 2);
+    assert.equal(messages.length, 3);
     console.log('SMTP TLS authentication, real submission, repeated sends and sender restriction passed');
   } finally {
     await client.close();

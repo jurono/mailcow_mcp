@@ -11,6 +11,7 @@ import nodemailer from 'nodemailer';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import { createImapHandlers, imapSchemas } from './tools/email/imap-read.js';
+import { createAccountSelector } from './tools/email/account-selector.js';
 import { createSmtpSendHandler, sendEmailSchema } from './tools/email/smtp-send.js';
 dotenv.config();
 
@@ -53,8 +54,9 @@ class MailcowMCPServer {
   private toolRegistry: ToolRegistry;
   private logger: Logger;
   private isInitialized = false;
-  private smtpSend?: ReturnType<typeof createSmtpSendHandler>;
-  private imapRead?: ReturnType<typeof createImapHandlers>;
+  private accountSelector?: ReturnType<typeof createAccountSelector>;
+  private smtpFactory?: (account: string) => ReturnType<typeof createSmtpSendHandler>;
+  private imapFactory?: (account: string) => ReturnType<typeof createImapHandlers>;
 
   constructor() {
     // Initialize MCP Server
@@ -166,19 +168,29 @@ class MailcowMCPServer {
         hasArgs: !!toolArgs 
       });
 
-      if (this.imapRead && ['list_email_folders', 'search_emails', 'read_email'].includes(toolName)) {
-        const handler = toolName === 'list_email_folders' ? this.imapRead.list : toolName === 'search_emails' ? this.imapRead.search : this.imapRead.read;
-        const outcome = await handler(toolArgs || {});
-        return outcome.success && outcome.result
-          ? { content: outcome.result.content, isError: outcome.result.isError }
-          : { content: [{ type: 'text' as const, text: outcome.error?.message || 'Mailbox access failed' }], isError: true };
+      if (this.accountSelector && toolName === 'list_email_accounts') {
+        try {
+          return { content: [{ type: 'text' as const, text: JSON.stringify({ accounts: await this.accountSelector.list() }) }] };
+        } catch { return { content: [{ type: 'text' as const, text: 'Mailbox inventory is unavailable' }], isError: true }; }
       }
-
-      if (toolName === 'send_email' && this.smtpSend) {
-        const outcome = await this.smtpSend(toolArgs || {});
-        return outcome.success && outcome.result
-          ? { content: outcome.result.content, isError: outcome.result.isError }
-          : { content: [{ type: 'text' as const, text: outcome.error?.message || 'SMTP submission failed' }], isError: true };
+      if (this.accountSelector && ['list_email_folders', 'search_emails', 'read_email', 'send_email'].includes(toolName)) {
+        const { account: requestedAccount, ...input } = toolArgs || {};
+        try {
+          const account = await this.accountSelector.resolve(requestedAccount ?? (toolName === 'send_email' ? input.from : undefined));
+          let outcome;
+          if (toolName === 'send_email' && this.smtpFactory) {
+            outcome = await this.smtpFactory(account)(input);
+          } else if (toolName !== 'send_email' && this.imapFactory) {
+            const imap = this.imapFactory(account);
+            outcome = await (toolName === 'list_email_folders' ? imap.list : toolName === 'search_emails' ? imap.search : imap.read)(input);
+          } else {
+            return { content: [{ type: 'text' as const, text: 'Mailbox operation is not configured' }], isError: true };
+          }
+          if (!outcome.success || !outcome.result) return { content: [{ type: 'text' as const, text: outcome.error?.message || 'Mailbox operation failed' }], isError: true };
+          const text = outcome.result.content[0];
+          if (text?.type !== 'text') throw new Error('Invalid mailbox result');
+          return { content: [{ type: 'text' as const, text: JSON.stringify({ account, ...JSON.parse(text.text) }) }] };
+        } catch { return { content: [{ type: 'text' as const, text: 'Mailbox is unavailable or not an active configured account' }], isError: true }; }
       }
 
       try {
@@ -1047,8 +1059,8 @@ class MailcowMCPServer {
     if (!host || !user || !pass) return;
     const port = Number(process.env.IMAP_PORT || '993');
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid IMAP port');
-    this.imapRead = createImapHandlers(
-      () => new ImapFlow({ host, port, secure: true, auth: { user, pass }, logger: false, disableAutoIdle: true, connectionTimeout: 15000, socketTimeout: 30000 }),
+    this.imapFactory = account => createImapHandlers(
+      () => new ImapFlow({ host, port, secure: true, auth: { user: account, pass }, logger: false, disableAutoIdle: true, connectionTimeout: 15000, socketTimeout: 30000 }),
       source => simpleParser(source, { skipImageLinks: true, skipTextToHtml: true }),
     );
     this.toolRegistry.register({ name: 'list_email_folders', description: 'List folders in the configured IMAP mailbox.', inputSchema: imapSchemas.list });
@@ -1061,16 +1073,18 @@ class MailcowMCPServer {
     if (!host || !user || !pass) return;
     const port = Number(process.env.SMTP_PORT || '587');
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid SMTP port');
-    const transport = nodemailer.createTransport({
+    const shared = process.env.MAILCOW_SHARED_PASSWORD_ENABLED === 'true';
+    this.accountSelector = createAccountSelector(user, shared, () => this.apiClient!.get('/api/v1/get/mailbox/all'));
+    this.toolRegistry.register({ name: 'list_email_accounts', description: 'List active mailboxes available for email access.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } });
+    this.smtpFactory = account => createSmtpSendHandler(account, nodemailer.createTransport({
       host, port, secure: port === 465, requireTLS: port !== 465,
-      auth: { user, pass }, tls: { minVersion: 'TLSv1.2' },
+      auth: { user: account, pass }, tls: { minVersion: 'TLSv1.2' },
       connectionTimeout: 15000, greetingTimeout: 15000, socketTimeout: 30000,
       disableFileAccess: true, disableUrlAccess: true,
-    });
-    this.smtpSend = createSmtpSendHandler(user, transport);
+    }));
     this.toolRegistry.register({
       name: 'send_email',
-      description: 'Send a real email using the configured authenticated SMTP mailbox. SMTP acceptance does not guarantee delivery.',
+      description: 'Send a real email from the selected authenticated mailbox. SMTP acceptance does not guarantee delivery.',
       inputSchema: sendEmailSchema,
     });
   }

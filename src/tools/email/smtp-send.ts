@@ -20,6 +20,7 @@ const addresses = (values: SmtpResult['accepted']) => values.map(value => typeof
 export const sendEmailSchema = {
   type: 'object' as const,
   properties: {
+    account: { type: 'string' as const, description: 'Mailbox to authenticate as and send from' },
     from: { type: 'string' as const, description: 'Optional; must match the configured SMTP account.' },
     to: { type: 'array' as const, items: { type: 'string' as const }, minItems: 1, maxItems: 100 },
     cc: { type: 'array' as const, items: { type: 'string' as const }, maxItems: 50 },

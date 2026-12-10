@@ -11,14 +11,16 @@ const fail = (message: string): ToolHandlerResult => ({ success: false, error: {
 const summary = (m: any) => ({ uid: m.uid, envelope: m.envelope, flags: Array.from(m.flags || []), size: m.size });
 
 export const imapSchemas = {
-  list: { type: 'object' as const, properties: {}, additionalProperties: false },
+  list: { type: 'object' as const, properties: { account: { type: 'string' as const, description: 'Mailbox email address; defaults to the configured account' } }, additionalProperties: false },
   search: { type: 'object' as const, properties: {
+    account: { type: 'string' as const, description: 'Mailbox email address' },
     mailbox: { type: 'string' as const, description: 'Folder path; defaults to INBOX' },
     from: { type: 'string' as const }, subject: { type: 'string' as const }, text: { type: 'string' as const }, unread_only: { type: 'boolean' as const },
     since: { type: 'string' as const, description: 'Inclusive date YYYY-MM-DD' }, before: { type: 'string' as const, description: 'Exclusive date YYYY-MM-DD' },
     limit: { type: 'number' as const, minimum: 1, maximum: 50 },
   }, additionalProperties: false },
   read: { type: 'object' as const, properties: {
+    account: { type: 'string' as const, description: 'Mailbox email address used when searching' },
     mailbox: { type: 'string' as const }, uid: { type: 'number' as const, minimum: 1 },
     uid_validity: { type: 'string' as const, description: 'UID validity returned by search_emails' },
   }, required: ['uid', 'uid_validity'], additionalProperties: false },
