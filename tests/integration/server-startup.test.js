@@ -19,7 +19,7 @@ const { APIClient } = require('../../dist/src/api/client.js');
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [path.join(__dirname, '../../dist/src/index.js')],
-    env: { ...process.env, MAILCOW_API_URL: url, MAILCOW_API_KEY: key, MAILCOW_API_ACCESS_TYPE: 'read-write' },
+    env: { ...process.env, MAILCOW_API_URL: url, MAILCOW_API_KEY: key, MAILCOW_API_ACCESS_TYPE: 'read-write', SMTP_HOST: '', SMTP_USER: '', SMTP_PASS: '', IMAP_HOST: '', IMAP_USER: '', IMAP_PASS: '' },
     stderr: 'pipe',
   });
   const client = new Client({ name: 'integration-test', version: '1' });
