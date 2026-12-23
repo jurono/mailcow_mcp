@@ -18,7 +18,8 @@
     "test:all": "npm run test:unit && npm run build && npm run test:integration",
     "lint": "eslint src/**/*.ts",
     "format": "prettier --write src/**/*.ts",
-    "clean": "rm -rf dist coverage"
+    "clean": "rm -rf dist coverage",
+    "test:owner": "npm run build && node tests/integration/body.cjs && node tests/integration/owner.cjs && node tests/integration/actions.cjs"
   },
   "keywords": [
     "mcp",
