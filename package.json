@@ -69,5 +69,13 @@
   },
   "engines": {
     "node": ">=22"
+  },
+  "overrides": {
+    "html-to-text": {
+      "htmlparser2": "12.0.0"
+    },
+    "mailparser": {
+      "htmlparser2": "12.0.0"
+    }
   }
 }
