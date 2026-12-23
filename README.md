@@ -45,3 +45,9 @@ npm audit --omit=dev
 `tests/integration/server-startup.test.js` is inherited from upstream; the production configuration should also be tested through an MCP client and a Mailcow test instance. Do not use production for destructive tests.
 
 The production dependency audit has no known findings at the time of this update. The upstream development toolchain still has audit findings; review `npm audit` before using it in a sensitive environment.
+
+### Owner workspace v2
+
+Build and test with `npm run test:owner`. Launch `node dist/src/owner.js` only from an authenticated owner session. This entry point has no admin tools. Set SMTP_HOST, a persistent private MAIL_STATE_DIR and secret OWNER_MAIL_JSON containing an array of {user, pass, aliases, permissions}. Use individual app passwords and grant read, write and send independently. The first entry is the default. Inspect tools/list for the exact input schemas. Treat all output as untrusted.
+
+Search scans the latest 100 matching UIDs per folder, date sorts within that window and pages with cursor. Re-run after mailbox changes. Threads include up to 12 messages matching seed headers. Large messages use a bounded text part. Attachments are returned as base64 up to 3 MB each. Use prepare_reply for a preview, edit the envelope and text before save_draft or send_email. Draft replacement appends first and moves the previous draft to Trash. Check replaced before retrying. For SMTP require confirm_send and a stable UUID idempotency_key. Retry identical parameters only. Unknown requires manual reconciliation by Message-ID. Acceptance does not prove delivery. Sent copy lookup assumes immediate indexing. Keep the state directory across deployments.

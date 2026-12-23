@@ -8,10 +8,11 @@ module.exports = {
     '**/tests/**/*.test.ts'
   ],
   transform: {
+    '^.+[.]js$': ['ts-jest', {tsconfig:{allowJs:true,isolatedModules:true}}],
     '^.+\.ts$': 'ts-jest',
   },
   transformIgnorePatterns: [
-    '/node_modules/(?!pretty-bytes)/'
+    '/node_modules/(?!(sanitize-html|htmlparser2|domhandler|domutils|dom-serializer|domelementtype|entities|html-to-text|@selderee|selderee|parseley|leac|peberminta)/)'
   ],
   collectCoverageFrom: [
     'src/**/*.ts',

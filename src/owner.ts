@@ -25,7 +25,75 @@ const many = {
   accounts: z.array(address).min(1).max(4).optional(),
   folders: z.array(safe).min(1).max(8).optional(),
 };
+import nodemailer from 'nodemailer';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  appendFileSync,
+} from 'node:fs';
+function directory() {
+  const dir = process.env.MAIL_STATE_DIR;
+  if (!dir) throw new Error('Storage required');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+const hash = (v: string) => createHash('sha256').update(v).digest('hex');
+function audit(u: Profile, action: string) {
+  appendFileSync(
+    directory() + '/audit.jsonl',
+    JSON.stringify({ at: new Date(), actor: hash(u.user), action }) + '\n',
+    { mode: 0o600 }
+  );
+}
+async function smtp(u: Profile, raw: Buffer, to: string[], from: string) {
+  return nodemailer
+    .createTransport({
+      host: process.env.SMTP_HOST,
+      port: 587,
+      requireTLS: true,
+      auth: { user: u.user, pass: u.pass },
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 20000,
+    })
+    .sendMail({ envelope: { from, to }, raw });
+}
+const recipients = z.array(address).max(25);
+const composeSchema = z.strictObject({
+  account: address,
+  from: address,
+  to: recipients.min(1),
+  cc: recipients.default([]),
+  bcc: recipients.default([]),
+  subject: safe,
+  text: z.string().min(1).max(50000),
+  html: z.string().max(50000).optional(),
+  original: ref.optional(),
+  attachments: z.array(part).max(3).default([]),
+});
 const schemas: Record<string, z.ZodType> = {
+  prepare_reply: ref.extend({
+    mode: z.enum(['reply', 'reply_all', 'forward']),
+  }),
+  save_draft: composeSchema.extend({ replace: ref.optional() }),
+  send_email: composeSchema.extend({
+    confirm_send: z.literal(true),
+    idempotency_key: z.uuid(),
+  }),
+  change_email: ref.extend({
+    action: z.enum([
+      'read',
+      'unread',
+      'flag',
+      'unflag',
+      'archive',
+      'trash',
+      'move',
+    ]),
+    destination: safe.optional(),
+  }),
   list_email_accounts: z.strictObject({}),
   list_email_folders: z.strictObject({ account }),
   read_email: ref.extend({ include_html: z.boolean().optional() }),
@@ -112,7 +180,11 @@ async function summary(m: any, r: any) {
     attachments: parts(m.bodyStructure).filter((p) => p.attachment),
   };
 }
-export function workspace(users: Profile[], factory: (p: Profile) => any) {
+export function workspace(
+  users: Profile[],
+  factory: (p: Profile) => any,
+  deliver = smtp
+) {
   function select(
     a: string | undefined,
     permission: Profile['permissions'][number] = 'read'
@@ -359,10 +431,256 @@ export function workspace(users: Profile[], factory: (p: Profile) => any) {
       next_cursor: rows.length > end ? end : null,
     };
   }
+  async function special(c: any, role: string) {
+    const folder = (await c.list()).find(
+      (f: any) => f.specialUse === '\\' + role
+    );
+    check(folder, 'Missing special folder');
+    return folder.path;
+  }
+  async function mutate(a: any) {
+    select(a.account, 'write');
+    return connect(a, async (c, u) => {
+      await open(c, a, true);
+      check(
+        await c.fetchOne(String(a.uid), { uid: true }, { uid: true }),
+        'Missing UID'
+      );
+      audit(u, a.action);
+      const flag = ['read', 'unread'].includes(a.action)
+        ? '\\Seen'
+        : '\\Flagged';
+      if (['read', 'unread', 'flag', 'unflag'].includes(a.action)) {
+        const fn = ['read', 'flag'].includes(a.action)
+          ? 'messageFlagsAdd'
+          : 'messageFlagsRemove';
+        check(
+          await c[fn](String(a.uid), [flag], { uid: true }),
+          'Flag change failed'
+        );
+        return { updated: true };
+      }
+      const dest =
+        a.action === 'move'
+          ? a.destination
+          : await special(c, a.action === 'trash' ? 'Trash' : 'Archive');
+      check(
+        dest && dest !== a.mailbox && c.capabilities.has('MOVE'),
+        'Invalid destination or MOVE unavailable'
+      );
+      const res = await c.messageMove(String(a.uid), dest, { uid: true });
+      check(res, 'Move failed');
+      return {
+        mailbox: dest,
+        uid: res.uidMap?.get(a.uid) ?? null,
+        uid_validity: res.uidValidity?.toString() ?? null,
+        refresh: !res.uidMap?.has(a.uid),
+      };
+    });
+  }
+  async function compose(a: any, send: boolean) {
+    const u = select(a.account, send ? 'send' : 'write');
+    check(a.from === u.user || u.aliases.includes(a.from), 'Invalid sender');
+    const original = a.original ? await read(a.original) : null;
+    if (original)
+      check(original.account === u.user, 'Original account mismatch');
+    const attachments = [];
+    for (const item of a.attachments) {
+      check(
+        select(item.account).user === u.user,
+        'Attachment account mismatch'
+      );
+      const file = await read(item);
+      attachments.push({
+        filename: file.filename || 'attachment',
+        content: Buffer.from(file.base64, 'base64'),
+        contentType: file.contentType,
+      });
+    }
+    const key = hash(
+      JSON.stringify([u.user, a.idempotency_key || randomUUID()])
+    );
+    const messageId = '<' + key + '@' + u.user.split('@')[1] + '>';
+    const msg = {
+      from: a.from,
+      to: a.to,
+      cc: a.cc,
+      bcc: a.bcc,
+      subject: a.subject,
+      text: a.text,
+      html: a.html
+        ? readable({ html: a.html }, false, true).html || undefined
+        : undefined,
+      attachments,
+      messageId,
+      ...(original?.envelope.messageId
+        ? {
+            inReplyTo: original.envelope.messageId,
+            references: [
+              ...[original.references || []].flat(),
+              original.envelope.messageId,
+            ],
+          }
+        : {}),
+    };
+    const raw = (
+      await nodemailer
+        .createTransport({
+          streamTransport: true,
+          buffer: true,
+          newline: 'windows',
+        })
+        .sendMail({
+          ...msg,
+          keepBcc: !send,
+          disableFileAccess: true,
+          disableUrlAccess: true,
+        } as any)
+    ).message as Buffer;
+    return connect(a, async (c) => {
+      const folder = await special(c, send ? 'Sent' : 'Drafts');
+      if (!send) {
+        if (a.replace) {
+          check(
+            a.replace.mailbox === folder &&
+              select(a.replace.account).user === u.user,
+            'Draft mismatch'
+          );
+          await open(c, a.replace);
+          const old = await c.fetchOne(
+            String(a.replace.uid),
+            { flags: true },
+            { uid: true }
+          );
+          check(old?.flags.has('\\Draft'), 'Missing draft');
+        }
+        audit(u, 'draft');
+        const saved = await c.append(folder, raw, ['\\Draft']);
+        check(saved, 'Draft append failed');
+        let replaced = false;
+        if (a.replace)
+          try {
+            await mutate({ ...a.replace, action: 'trash' });
+            replaced = true;
+          } catch {}
+        return {
+          mailbox: folder,
+          uid: saved.uid,
+          uid_validity: saved.uidValidity?.toString(),
+          replaced,
+        };
+      }
+      const file = directory() + '/' + key;
+      await open(c, { mailbox: folder });
+      const exists = async () => {
+        const hits = await c.search(
+          { header: { 'Message-ID': messageId } },
+          { uid: true }
+        );
+        check(hits, 'Sent lookup failed');
+        return hits.length > 0;
+      };
+      const fingerprint = hash(JSON.stringify(a));
+      try {
+        writeFileSync(
+          file,
+          JSON.stringify({ fingerprint, status: 'unknown' }),
+          { flag: 'wx', mode: 0o600 }
+        );
+      } catch (e: any) {
+        if (e.code !== 'EEXIST') throw e;
+        const previous = JSON.parse(readFileSync(file, 'utf8'));
+        check(previous.fingerprint === fingerprint, 'Idempotency key conflict');
+        return {
+          status: previous.status,
+          replay: true,
+          sentCopy: await exists(),
+          messageId,
+        };
+      }
+      audit(u, 'send_attempt');
+      let status = 'unknown',
+        sentCopy = false,
+        accepted = 0,
+        rejected = 0;
+      try {
+        const result = await deliver(
+          u,
+          raw,
+          [...a.to, ...a.cc, ...a.bcc],
+          a.from
+        );
+        accepted = result.accepted.length;
+        rejected = result.rejected.length;
+        status = accepted ? 'accepted' : 'failed';
+      } catch (e: any) {
+        if (e.responseCode >= 400 || e.code === 'EAUTH') status = 'failed';
+      }
+      writeFileSync(file, JSON.stringify({ fingerprint, status }));
+      if (status === 'accepted')
+        try {
+          sentCopy =
+            (await exists()) || !!(await c.append(folder, raw, ['\\Seen']));
+        } catch {}
+      audit(u, 'smtp_' + status);
+      return { status, sentCopy, accepted, rejected, messageId };
+    });
+  }
   return async (name: string, input: unknown) => {
     check(Object.hasOwn(schemas, name), 'Unknown tool');
     const a: any = schemas[name].parse(input);
     switch (name) {
+      case 'send_email':
+        return compose(a, true);
+      case 'save_draft':
+        return compose(a, false);
+      case 'change_email':
+        return mutate(a);
+      case 'prepare_reply': {
+        const m = await read(a),
+          u = select(a.account),
+          e = m.envelope;
+        const own = [u.user, ...u.aliases].map((s) => s.toLowerCase());
+        const targets = (list: any[]) => [
+          ...new Set<string>(
+            (list || [])
+              .map((x) => x.address)
+              .filter(
+                (x) =>
+                  address.safeParse(x).success && !own.includes(x.toLowerCase())
+              )
+          ),
+        ];
+        const forward = a.mode === 'forward';
+        const primary = targets(m.reply_to || e.replyTo || e.from);
+        const to = forward ? [] : primary.length ? primary : targets(e.to);
+        const cc =
+          a.mode === 'reply_all'
+            ? targets([...(e.to || []), ...(e.cc || [])]).filter(
+                (x) => !to.includes(x)
+              )
+            : [];
+        return {
+          account: u.user,
+          from: u.user,
+          to,
+          cc,
+          subject: (forward ? 'Fwd: ' : 'Re: ') + (e.subject || ''),
+          text:
+            '\n\n' +
+            m.text
+              .split('\n')
+              .map((line: string) => '> ' + line)
+              .join('\n'),
+          original: ref.parse({
+            account: u.user,
+            uid: a.uid,
+            mailbox: a.mailbox,
+            uid_validity: a.uid_validity,
+          }),
+          truncated: m.truncated,
+        };
+      }
       case 'list_email_accounts':
         return users.map(({ user, permissions, aliases }) => ({
           account: user,
